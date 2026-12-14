@@ -1,0 +1,53 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const source = fs.readFileSync('dist/app.js', 'utf8');
+const paintPacks = source.slice(source.indexOf('function paintPacks(){'), source.indexOf('\n', source.indexOf('function paintPacks(){')));
+const elements = {loader: {}, version: {}};
+const nodes = new Map();
+const context = {state: null, busy: false, document: {querySelectorAll: () => []},
+  $: selector => {
+    if (selector === '#settings-form') return {elements};
+    if (!nodes.has(selector)) nodes.set(selector, {value: '', textContent: '', disabled: false});
+    return nodes.get(selector);
+  }};
+vm.createContext(context);
+vm.runInContext(paintPacks, context);
+// The first render happens before the optional loader-version input is mounted.
+vm.runInContext('paintPacks()', context);
+assert.equal(elements.loader.disabled, false);
+elements.loader_version = {};
+context.state = {running: false, capabilities: ['modpacks-v1'], modpack: {title:'Pack', loader:'FORGE', game_version:'1.18.2', version_name:'v1'}};
+vm.runInContext('paintPacks()', context);
+for (const field of Object.values(elements)) assert.equal(field.disabled, true);
+context.state.modpack = null;
+vm.runInContext('paintPacks()', context);
+for (const field of Object.values(elements)) assert.equal(field.disabled, false);
+console.log('Frontend: initial render and modpack form states passed.');
+process.env.TZ = 'Europe/Berlin';
+const dateStart = source.indexOf('function snapshotDateLabel(');
+const dateFunction = source.slice(dateStart, source.indexOf('\n', dateStart) < 0 ? undefined : source.indexOf('\n', dateStart));
+vm.runInContext(dateFunction, context);
+context.dateFixture = {created: Date.UTC(2026,9,17,12,35,21)/1000,name:'internal_1710_143521'};
+assert.match(vm.runInContext('snapshotDateLabel(dateFixture)',context), /17\.10\.2026.*14:35:21 Uhr/);
+context.dateFixture = {name:'my_world_1710_143521',created:null};
+assert.equal(vm.runInContext('snapshotDateLabel(dateFixture)',context),'17.10., 14:35:21 Uhr (Jahr unbekannt)');
+context.dateFixture = {name:'my_world_1710_14-35',created:null};
+assert.equal(vm.runInContext('snapshotDateLabel(dateFixture)',context),'17.10., 14:35 Uhr (Jahr unbekannt)');
+context.dateFixture = {name:'secret_internal_3213_999999',created:null};
+assert.equal(vm.runInContext('snapshotDateLabel(dateFixture)',context),'Erstellungsdatum unbekannt');
+console.log('Frontend: readable snapshot dates and unknown-date fallback passed.');
+(async () => {
+  const apiStart=source.indexOf('async function api(');
+  const apiCode=source.slice(apiStart,source.indexOf('\n',apiStart));
+  context.endpoint='https://mini.example.ts.net';context.token='';context.cookieSession=true;context.selfHosted=true;context.state=null;context.AbortSignal=AbortSignal;
+  let captured;
+  context.fetch=async (url,options)=>{captured={url,options};return {ok:true,json:async()=>({ok:true})}};
+  vm.runInContext(apiCode,context);
+  await vm.runInContext("api('status')",context);
+  assert.equal(captured.options.credentials,'same-origin');assert.equal(captured.options.headers['X-BlockDeck-Request'],'1');assert.equal('Authorization' in captured.options.headers,false);
+  context.cookieSession=false;await assert.rejects(vm.runInContext("api('status')",context),/Bitte zuerst/);
+  context.token='test-key';context.selfHosted=false;await vm.runInContext("api('status')",context);
+  assert.equal(captured.options.credentials,'omit');assert.equal(captured.options.headers.Authorization,'Bearer test-key');
+  console.log('Frontend: cookie authentication and preview bearer mode passed.');
+})().catch(error=>{console.error(error);process.exitCode=1});
